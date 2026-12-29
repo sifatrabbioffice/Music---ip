@@ -1,0 +1,68 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build .app with code signing disabled
+        run: |
+          # প্রজেক্ট/ওয়ার্কস্পেস ও স্কিম স্বয়ংক্রিয়ভাবে খুঁজে বের করা
+          PROJECT_FILE=$(find . -maxdepth 3 -name "*.xcodeproj" | head -n 1)
+          WORKSPACE_FILE=$(find . -maxdepth 3 -name "*.xcworkspace" | head -n 1)
+          if [ -n "$WORKSPACE_FILE" ]; then
+            CONTAINER_FLAG="-workspace $WORKSPACE_FILE"
+          elif [ -n "$PROJECT_FILE" ]; then
+            CONTAINER_FLAG="-project $PROJECT_FILE"
+          else
+            echo "কোনো Xcode প্রজেক্ট/ওয়ার্কস্পেস পাওয়া যায়নি"; exit 1
+          fi
+
+          # প্রথম iOS অ্যাপ স্কিম খুঁজে বের করা (টেস্ট স্কিম বাদ দিয়ে)
+          SCHEME=$(xcodebuild -list $CONTAINER_FLAG 2>/dev/null | awk '/Schemes:/{flag=1;next} flag && NF{print $1}' | grep -vi test | head -n 1)
+          if [ -z "$SCHEME" ]; then
+            echo "কোনো অ্যাপ্লিকেশন স্কিম পাওয়া যায়নি"; exit 1
+          fi
+
+          echo "Using scheme: $SCHEME"
+          xcodebuild $CONTAINER_FLAG \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: Package .app into unsigned .ipa
+        run: |
+          APP_PATH=$(find ~/Library/Developer/Xcode/DerivedData -name "*.app" -type d | grep -v "Index.noindex" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "বিল্ট করা .app ফাইল পাওয়া যায়নি"; exit 1
+          fi
+
+          APP_NAME=$(basename "$APP_PATH" .app)
+          IPA_NAME="${APP_NAME}-unsigned.ipa"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qr "$IPA_NAME" Payload
+          echo "IPA_PATH=$(pwd)/$IPA_NAME" >> $GITHUB_ENV
+
+      - name: Upload unsigned IPA as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-ipa
+          path: ${{ env.IPA_PATH }}
